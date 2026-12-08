@@ -97,17 +97,10 @@
                     ✅ Sudah Go-Live
                 </span>
                 
-                {{-- TOMBOL GENERATE BERKAS --}}
-                @if($bautEvidenceReady ?? false)
-                    <a href="{{ route('admin.pt2.baut.editor', $lop->id_pt2_lop) }}" class="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold inline-flex items-center justify-center transition shadow-md gap-2">
-                        📄 Generate Berkas
-                    </a>
-                @else
-                    <button type="button" disabled title="Semua eviden pada LOP ini harus berstatus approved terlebih dahulu"
-                            class="h-10 px-5 rounded-xl bg-gray-200 text-gray-400 cursor-not-allowed text-sm font-bold inline-flex items-center justify-center border border-gray-300 gap-2">
-                        📄 Generate Berkas (Eviden Belum Lengkap)
-                    </button>
-                @endif
+                {{-- TOMBOL GENERATE BERKAS: AKTIF --}}
+                <a href="#" class="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold inline-flex items-center justify-center transition shadow-md gap-2">
+                    📄 Generate Berkas
+                </a>
 
             @elseif($isWaitingSdi)
                 <span class="h-10 px-4 rounded-xl bg-amber-100 text-amber-700 text-sm font-bold inline-flex items-center justify-center border border-amber-200">
@@ -122,14 +115,14 @@
             @else
                 {{-- TOMBOL KIRIM KE SDI (PERHATIKAN ID YANG DIKIRIM ADALAH ID PROJECT INDUK) --}}
                 <form id="formSendSdi" method="POST" action="{{ route('admin.pt2.sendToSdi', ['id' => $project->lop->id_pt2_lop]) }}">
-    @csrf
-    <button type="button" 
-            onclick="confirmSendSdi()" 
-            class="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold inline-flex items-center justify-center transition shadow-md gap-2" 
-            {{ !$step5Completed ? 'disabled' : '' }}>
-        Kirim ke SDI 🚀
-    </button>
-</form>
+                    @csrf
+                    <button type="button" 
+                            onclick="confirmSendSdi()" 
+                            class="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold inline-flex items-center justify-center transition shadow-md gap-2" 
+                            {{ !$step5Completed ? 'disabled' : '' }}>
+                        Kirim ke SDI 🚀
+                    </button>
+                </form>
 
                 {{-- TOMBOL GENERATE BERKAS: DISABLE --}}
                 <button type="button" disabled class="h-10 px-5 rounded-xl bg-gray-200 dark:bg-gray-800 text-gray-400 cursor-not-allowed text-sm font-bold inline-flex items-center justify-center border border-gray-300 dark:border-gray-700 gap-2">

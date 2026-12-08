@@ -30,8 +30,8 @@ class SdiDashboardController extends Controller
 
     public function index(Request $request)
     {
-        $matrixPt2 = $this->buildMatrix($this->pt2Rows());
-        $matrixReguler = $this->buildMatrix($this->regulerRows());
+        $matrixPt2 = $this->buildMatrix($this->branchCounts('pt2'));
+        $matrixReguler = $this->buildMatrix($this->branchCounts('reguler'));
 
         return view('sdi.dashboard.index', compact('matrixPt2', 'matrixReguler'));
     }
@@ -58,80 +58,56 @@ class SdiDashboardController extends Controller
 
         $branches = $branch ? [$branch] : self::REGIONS[$region];
 
-        $rows = $request->type === 'pt2' ? $this->pt2Rows() : $this->regulerRows();
+        $query = DB::query()->fromSub($this->lopScope($request->type), 'lop_scope')
+            ->whereIn('branch', $branches);
 
-        $filtered = $rows->filter(function ($row) use ($branches, $request) {
-            if (! in_array($row->branch, $branches, true)) {
-                return false;
-            }
+        if ($request->status !== 'total') {
+            $query->where('is_golive_flag', $request->status === 'golive' ? 1 : 0);
+        }
 
-            if ($request->status === 'golive') {
-                return $row->is_golive_flag;
-            }
-
-            if ($request->status === 'waiting') {
-                return ! $row->is_golive_flag;
-            }
-
-            return true; // total
-        })->values();
-
-        $list = $filtered->map(function ($row) {
-            return [
-                'id' => $row->id,
-                'lop_name' => $row->lop_name,
-                'branch' => $row->branch,
-                'is_golive' => (bool) $row->is_golive_flag,
-            ];
-        });
+        $list = $query->get(['id', 'lop_name', 'branch', 'is_golive_flag'])->map(fn ($row) => [
+            'id' => $row->id,
+            'lop_name' => $row->lop_name,
+            'branch' => $row->branch,
+            'is_golive' => (bool) $row->is_golive_flag,
+        ]);
 
         return response()->json(['lops' => $list]);
     }
 
-    private function pt2Rows()
+    private function lopScope(string $type): \Illuminate\Database\Query\Builder
     {
-        return DB::table('pt2_lops as l')
-            ->join('pt2_projects as p', 'l.pt2_project_id', '=', 'p.id_pt2_project')
-            ->whereNotNull('l.sdi_approval_status')
-            ->where('l.sdi_approval_status', '!=', '')
-            ->get([
-                DB::raw("UPPER(TRIM(COALESCE(NULLIF(TRIM(l.branch), ''), p.branch))) as branch"),
-                'l.sdi_approval_status',
-                DB::raw('COALESCE(l.is_golive, 0) as is_golive'),
-                'l.id_pt2_lop as id',
-                'l.lop_name',
-            ])
-            ->map(function ($row) {
-                $row->is_golive_flag = $row->sdi_approval_status === 'approved' || (int) $row->is_golive === 1;
+        if ($type === 'pt2') {
+            return DB::table('pt2_lops as l')
+                ->join('pt2_projects as p', 'l.pt2_project_id', '=', 'p.id_pt2_project')
+                ->whereNotNull('l.sdi_approval_status')
+                ->where('l.sdi_approval_status', '!=', '')
+                ->select(['l.id_pt2_lop as id', 'l.lop_name'])
+                ->selectRaw("UPPER(TRIM(COALESCE(NULLIF(TRIM(l.branch), ''), p.branch))) as branch")
+                ->selectRaw("CASE WHEN l.sdi_approval_status = 'approved' OR l.is_golive = 1 THEN 1 ELSE 0 END as is_golive_flag");
+        }
 
-                return $row;
-            });
-    }
-
-    private function regulerRows()
-    {
         return DB::table('lops as l')
             ->whereIn('l.status_progress', ['fi_ogp_golive', 'golive'])
             ->whereRaw("UPPER(COALESCE(l.program_sap, '')) NOT LIKE '%PT2%'")
             ->whereRaw("UPPER(COALESCE(l.program_sap, '')) NOT LIKE '%PT-2%'")
             ->whereRaw("UPPER(COALESCE(l.program_sap, '')) NOT LIKE '%PT 2%'")
-            ->get([
-                DB::raw('UPPER(TRIM(l.branch)) as branch'),
-                'l.status_progress',
-                DB::raw('COALESCE(l.is_golive, 0) as is_golive'),
-                'l.id_lop as id',
-                'l.lop_name',
-            ])
-            ->map(function ($row) {
-                $row->is_golive_flag = $row->status_progress === 'golive' || (int) $row->is_golive === 1;
+            ->select(['l.id_lop as id', 'l.lop_name'])
+            ->selectRaw('UPPER(TRIM(l.branch)) as branch')
+            ->selectRaw("CASE WHEN l.status_progress = 'golive' OR l.is_golive = 1 THEN 1 ELSE 0 END as is_golive_flag");
+    }
 
-                return $row;
-            });
+    private function branchCounts(string $type)
+    {
+        return DB::query()->fromSub($this->lopScope($type), 'lop_scope')
+            ->select('branch')
+            ->selectRaw('COUNT(*) as total, SUM(is_golive_flag) as golive')
+            ->groupBy('branch')
+            ->get();
     }
 
     /**
-     * Susun baris hasil pt2Rows()/regulerRows() (sudah punya kolom branch
-     * & is_golive_flag) jadi struktur matrix Region > Branch, dgn Region &
+     * Susun agregat SQL jadi struktur matrix Region > Branch, dengan Region &
      * Branch yg count-nya 0 TETAP muncul (pre-initialize) -- pola sama dgn
      * DashboardController::index() (Admin).
      */
@@ -161,13 +137,10 @@ class SdiDashboardController extends Controller
                 continue;
             }
 
-            $accumulator[$regionName]['total']++;
-            $accumulator[$regionName]['branches'][$branch]['total']++;
-
-            if ($row->is_golive_flag) {
-                $accumulator[$regionName]['golive']++;
-                $accumulator[$regionName]['branches'][$branch]['golive']++;
-            }
+            $accumulator[$regionName]['total'] += (int) $row->total;
+            $accumulator[$regionName]['branches'][$branch]['total'] += (int) $row->total;
+            $accumulator[$regionName]['golive'] += (int) $row->golive;
+            $accumulator[$regionName]['branches'][$branch]['golive'] += (int) $row->golive;
         }
 
         $matrix = [];

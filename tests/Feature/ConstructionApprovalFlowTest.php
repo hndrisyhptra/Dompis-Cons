@@ -232,6 +232,32 @@ class ConstructionApprovalFlowTest extends TestCase
         $this->assertSame([], $searchWithinPending);
     }
 
+    public function test_approval_list_uses_stage_and_counts_without_loading_review_details(): void
+    {
+        DB::table('projects')->where('id_project', 10)->update(['program' => 'OSP']);
+        DB::table('project_stages')->insert([
+            'code' => 'hold', 'label' => 'Hold', 'is_pause_type' => true,
+        ]);
+        DB::table('lops')->where('id_lop', 20)->update([
+            'status_progress' => 'hold', 'status_progress_before_hold' => 'pengukuran',
+        ]);
+
+        $data = app(ProjectController::class)
+            ->approvalIndex(Request::create('/', 'GET', ['status_filter' => 'active']))
+            ->getData();
+        $project = $data['projects']->first();
+        $summary = $data['progressSummaries'][10];
+
+        $this->assertSame(2, (int) $project->pending_evidence_count);
+        $this->assertSame(5, (int) $project->approved_evidence_count);
+        $this->assertSame(0, (int) $project->rejected_evidence_count);
+        $this->assertSame(70, $summary['progress']);
+        $this->assertSame('Pengukuran', $summary['effectiveStageLabel']);
+        $this->assertTrue($summary['isHold']);
+        $this->assertFalse($project->relationLoaded('boqItems'));
+        $this->assertFalse($project->relationLoaded('evidences'));
+    }
+
     private function seedApprovalFlow(): void
     {
         DB::table('users')->insert([

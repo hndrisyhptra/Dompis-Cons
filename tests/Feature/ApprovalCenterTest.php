@@ -168,6 +168,47 @@ class ApprovalCenterTest extends TestCase
             ->assertSee('LOP PT2 ADMIN A');
     }
 
+    public function test_technician_dashboard_loads_counters_and_latest_evidence_without_hydrating_files(): void
+    {
+        DB::table('pt2_assignments')->where('pt2_lop_id', 300)->update(['teknisi_id' => 11]);
+        DB::table('mancores_pt2')->insert(['pt2_lop_id' => 300]);
+        $this->actingAs(User::findOrFail(11));
+
+        DB::enableQueryLog();
+        try {
+            $data = app(\App\Http\Controllers\TeknisiPt2Controller::class)->index()->getData();
+            $queries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+        }
+
+        $this->assertCount(2, $queries);
+        $this->assertSame(1, $data['totalAssigned']);
+        $this->assertSame(0, $data['statOnProgress']);
+        $this->assertSame(1, $data['statWaitingApproval']);
+        $this->assertSame(0, $data['statFinish']);
+        $this->assertNotNull($data['lastUpdate']);
+    }
+
+    public function test_sdi_matrix_totals_and_drill_down_use_the_same_scope(): void
+    {
+        DB::table('pt2_lops')->where('id_pt2_lop', 300)->update(['sdi_approval_status' => 'pending']);
+        DB::table('lops')->where('id_lop', 100)->update(['status_progress' => 'golive', 'is_golive' => true]);
+        DB::table('lops')->where('id_lop', 200)->update(['status_progress' => 'fi_ogp_golive']);
+        $controller = app(\App\Http\Controllers\SdiDashboardController::class);
+        $data = $controller->index(\Illuminate\Http\Request::create('/'))->getData();
+
+        $this->assertSame(2, collect($data['matrixReguler'])->firstWhere('region', 'BALNUS')['total']);
+        $this->assertSame(1, collect($data['matrixReguler'])->firstWhere('region', 'BALNUS')['golive']);
+        $this->assertSame(1, collect($data['matrixPt2'])->firstWhere('region', 'BALNUS')['belum']);
+
+        $response = $controller->lops(\Illuminate\Http\Request::create('/', 'GET', [
+            'type' => 'reguler', 'region' => 'BALNUS', 'branch' => 'MATARAM', 'status' => 'waiting',
+        ]));
+
+        $this->assertSame([200], array_column($response->getData(true)['lops'], 'id'));
+    }
+
     public function test_personal_snapshot_counts_only_live_pending_evidence(): void
     {
         $snapshot = app(ApprovalCenterService::class)->loginSnapshot(1);
@@ -329,6 +370,9 @@ class ApprovalCenterTest extends TestCase
                 $table->id($primaryKey);
                 $table->unsignedBigInteger('pt2_project_id')->nullable();
                 $table->unsignedBigInteger('pt2_lop_id');
+                if ($tableName === 'surveys_pt2') {
+                    $table->string('pm_approval_status')->nullable();
+                }
                 $table->timestamps();
             });
         }

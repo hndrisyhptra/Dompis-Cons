@@ -44,6 +44,10 @@ class BoqImportService
             throw new RuntimeException('Mapping BOQ PT2 berdasarkan PID tidak diizinkan.');
         }
 
+        $this->designatorCache = [];
+        $this->priceCache = [];
+        // resolveLop() sudah membatasi project reguler ke customer milik import.
+        $designatorCustomerId = $import->project_type === 'pt2' ? 1 : (int) $import->customer_id;
         $disk = $import->disk ?: 'local';
 
         if (!Storage::disk($disk)->exists($import->stored_file_path)) {
@@ -251,10 +255,10 @@ class BoqImportService
                 $sheet,
                 $startRow,
                 $endRow,
-                $highestColumnIndex,
                 $headerMappings,
                 $import,
                 $packageId,
+                $designatorCustomerId,
                 &$createdCount,
                 &$updatedCount,
                 &$unchangedCount,
@@ -269,14 +273,7 @@ class BoqImportService
                 for ($row = $startRow; $row <= $endRow; $row++) {
                     $baseDesignator = strtoupper(trim((string) $sheet->getCell('A' . $row)->getValue()));
 
-                    for ($col = 2; $col <= $highestColumnIndex; $col++) {
-                        $columnLetter = Coordinate::stringFromColumnIndex($col);
-
-                        if (!isset($headerMappings[$columnLetter])) {
-                            continue;
-                        }
-
-                        $mapping = $headerMappings[$columnLetter];
+                    foreach ($headerMappings as $columnLetter => $mapping) {
                         $qtyRaw = $sheet->getCell($columnLetter . $row)->getCalculatedValue();
 
                         if ($qtyRaw === null || $qtyRaw === '' || !is_numeric($qtyRaw)) {
@@ -338,13 +335,7 @@ class BoqImportService
                             continue;
                         }
 
-                        $projectCustomerId = $import->project_type === 'pt2'
-                            ? 1
-                            : (int) Project::query()
-                                ->where('id_project', $lop->project_id)
-                                ->value('customer_id');
-
-                        $designators = $this->findDesignators($projectCustomerId, $baseDesignator);
+                        $designators = $this->findDesignators($designatorCustomerId, $baseDesignator);
 
                         if ($designators->isEmpty()) {
                             $unmappedDesignator++;
@@ -597,7 +588,7 @@ class BoqImportService
                     $q->where('designator_id', $designator->id_designator)
                         ->orWhere('designator', $designator->designator);
                 })
-                ->first();
+                ->exists();
 
             if ($existing) {
                 return false;
@@ -632,7 +623,7 @@ class BoqImportService
                 $q->where('designator_id', $designator->id_designator)
                     ->orWhere('designator', $designator->designator);
             })
-            ->first();
+            ->exists();
 
         if ($existing) {
             return false;

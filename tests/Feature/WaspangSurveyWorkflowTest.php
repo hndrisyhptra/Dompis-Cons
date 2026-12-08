@@ -106,6 +106,7 @@ class WaspangSurveyWorkflowTest extends TestCase
             'status_progress' => 'perizinan',
         ]);
         $this->assertSame([8, 8], DB::table('boq_items')->orderBy('id_boq')->pluck('quantity_survey')->all());
+        $this->assertSame([8, 8], DB::table('boq_survey_round_items')->orderBy('boq_item_id')->pluck('quantity_survey')->all());
         $this->assertDatabaseHas('project_activity_logs', [
             'project_id' => 10,
             'lop_id' => 20,

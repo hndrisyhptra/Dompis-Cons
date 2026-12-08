@@ -37,109 +37,64 @@ class WaspangController extends Controller
     {
         $userId = auth()->user()->id_user;
 
-        $assignedProjectIds = ProjectAssignment::where('waspang_id', $userId)
-            ->pluck('project_id');
-
-        $projects = Project::with(['boqItems.designatorData', 'evidences', 'lop.stage'])
-            ->whereIn('id_project', $assignedProjectIds)
-            ->latest()
+        $projects = Project::with([
+            'boqItems:id_boq,project_id,designator_id,designator,quantity_plan',
+            'boqItems.designatorData:id_designator,type',
+            'lop.stage',
+            'evidences' => fn ($query) => $query->where('status', 'approved')
+                ->select(['project_id', 'boq_item_id', 'stage', 'evidence_type', 'status']),
+        ])
+            ->withMax('evidences', 'updated_at')
+            ->whereHas('assignments', fn ($query) => $query->where('waspang_id', $userId))
             ->get();
 
         $totalAssigned = $projects->count();
-
-        $readyProjects = $projects->filter(function ($project) {
-            return $this->isProjectReadyUt($project);
-        });
-
-        $ongoingProjects = $projects->filter(function ($project) {
-            return ! $this->isProjectReadyUt($project);
-        });
-
-        $activeProjectsCount = $ongoingProjects->count();
-        $readyUtCount = $readyProjects->count();
-
-        $progressDone = $readyUtCount;
-        $progressTotal = $totalAssigned;
-
-        $progressPercent = $progressTotal > 0
-            ? round(($progressDone / $progressTotal) * 100)
-            : 0;
-
-        $latestProjects = $ongoingProjects->take(3);
-
-        $preparation = 0;
-        $installation = 0;
-        $finish = 0;
+        $statPreparation = 0;
+        $statInstallation = 0;
+        $statFinish = 0;
+        $activeProjectsCount = 0;
 
         foreach ($projects as $project) {
+            $approved = $project->evidences->where('status', 'approved');
+            $preparationTypes = $approved->where('stage', 'persiapan')->pluck('evidence_type')->flip();
+            $hasPreparationEvidence = $preparationTypes->has(['barang_tiba', 'perizinan']);
+            $hasFinishingEvidence = $approved->contains('stage', 'finishing');
+            $approvedBoqIds = $approved->where('stage', 'instalasi')->where('evidence_type', 'progress_boq')
+                ->whereNotNull('boq_item_id')->keyBy('boq_item_id');
 
-            $evidences = $project->evidences ?? collect();
-            $boqItems = $project->boqItems ?? collect();
+            $material = $project->boqItems->filter(fn ($boq) => str_starts_with((string) $boq->designator, 'M-')
+                || $boq->designatorData?->type === 'material');
 
-            $persiapanApproved =
-                $evidences->where('stage', 'persiapan')
-                    ->where('evidence_type', 'barang_tiba')
-                    ->where('status', 'approved')
-                    ->count() > 0
-                &&
-                $evidences->where('stage', 'persiapan')
-                    ->where('evidence_type', 'perizinan')
-                    ->where('status', 'approved')
-                    ->count() > 0;
+            $isApproved = fn ($boq) => $approvedBoqIds->has($boq->id_boq);
+            $allMaterialApproved = $material->isNotEmpty() && $material->every($isApproved);
 
-            // Item material = designator berawalan "M-" (konvensi lama) ATAU
-            // type = 'material' di tabel master designators (customer/import
-            // yang tidak pakai prefix M-/J-, mis. Konstruksi Eksternal) --
-            // kalau cuma cek prefix, item material tanpa prefix "M-" akan
-            // hilang total dari progress instalasi meski BOQ-nya valid.
-            // quantity_plan !== null WAJIB: item tambahan hasil BOQ Survey
-            // (addSurveyBoqItem(), tidak punya Plan) bukan bagian checklist
-            // progress Instalasi -- lihat ANALISA_REFACTOR_PERSIAPAN.md bag. AC.
-            $materialBoqItems = $boqItems->filter(function ($boq) {
-                return ($boq->quantity_plan !== null)
-                    && (str_starts_with($boq->designator, 'M-')
-                        || optional($boq->designatorData)->type === 'material');
-            });
-
-            $boqTotal = $materialBoqItems->count();
-
-            $boqApproved = $materialBoqItems->filter(function ($boq) use ($evidences) {
-                return $evidences
-                    ->where('stage', 'instalasi')
-                    ->where('evidence_type', 'progress_boq')
-                    ->where('boq_item_id', $boq->id_boq)
-                    ->where('status', 'approved')
-                    ->count() > 0;
-            })->count();
-
-            $instalasiApproved =
-                $boqTotal > 0 &&
-                $boqApproved == $boqTotal;
-
-            if ($this->isProjectReadyUt($project)) {
-                $finish++;
-            } elseif ($instalasiApproved) {
-                $installation++;
-            } elseif ($persiapanApproved) {
-                $preparation++;
+            if ($hasPreparationEvidence && $allMaterialApproved && $hasFinishingEvidence) {
+                $statFinish++;
+            } elseif ($allMaterialApproved) {
+                $statInstallation++;
             } else {
-                $preparation++;
+                $statPreparation++;
+            }
+
+            // Angka Project Aktif mengikuti gate Ready UT yang juga dipakai Inbox.
+            $plannedMaterial = $material->whereNotNull('quantity_plan');
+            $preparationDone = ($project->lop?->stage?->sequence ?? 0) > 6 || $hasPreparationEvidence;
+
+            if (! ($preparationDone && $plannedMaterial->isNotEmpty()
+                && $plannedMaterial->every($isApproved) && $hasFinishingEvidence)) {
+                $activeProjectsCount++;
             }
         }
 
-        return view('waspang.dashboard', [
-            'projects' => $projects,
-            'totalAssigned' => $totalAssigned,
-            'preparation' => $preparation,
-            'installation' => $installation,
-            'finish' => $finish,
-            'latestProjects' => $latestProjects,
-            'activeProjectsCount' => $activeProjectsCount,
-            'readyUtCount' => $readyUtCount,
-            'progressDone' => $progressDone,
-            'progressTotal' => $progressTotal,
-            'progressPercent' => $progressPercent,
-        ]);
+        $progressDone = $statFinish;
+        $progressPercent = $totalAssigned > 0 ? round(($progressDone / $totalAssigned) * 100) : 0;
+        $lastEvidenceUpdate = $projects->max('evidences_max_updated_at');
+        $lastUpdate = $lastEvidenceUpdate ? \Illuminate\Support\Carbon::parse($lastEvidenceUpdate) : null;
+
+        return view('waspang.dashboard', compact(
+            'totalAssigned', 'statPreparation', 'statInstallation', 'statFinish',
+            'activeProjectsCount', 'progressDone', 'progressPercent', 'lastUpdate'
+        ));
     }
 
     // WASPANG MOBILE
@@ -260,32 +215,9 @@ class WaspangController extends Controller
 
         $boqTotal = $materialBoqItems->count();
 
-        $boqApproved = $materialBoqItems->filter(function ($boq) use ($evidences) {
-            return $evidences
-                ->where('stage', 'instalasi')
-                ->where('evidence_type', 'progress_boq')
-                ->where('boq_item_id', $boq->id_boq)
-                ->where('status', 'approved')
-                ->count() > 0;
-        })->count();
-
-        $instalasiDone = $boqTotal > 0 && $boqApproved >= $boqTotal;
-
-        $pengukuranDone =
-            $evidences->where('stage', 'pengukuran')
-                ->where('evidence_type', 'otdr')
-                ->where('status', 'approved')
-                ->count() > 0
-            &&
-            $evidences->where('stage', 'pengukuran')
-                ->where('evidence_type', 'opm')
-                ->where('status', 'approved')
-                ->count() > 0
-            &&
-            $evidences->where('stage', 'pengukuran')
-                ->where('evidence_type', 'kedalaman')
-                ->where('status', 'approved')
-                ->count() > 0;
+        $approvedBoqIds = $evidences->where('stage', 'instalasi')->where('evidence_type', 'progress_boq')
+            ->where('status', 'approved')->whereNotNull('boq_item_id')->keyBy('boq_item_id');
+        $instalasiDone = $boqTotal > 0 && $materialBoqItems->every(fn ($boq) => $approvedBoqIds->has($boq->id_boq));
 
         $finishingDone =
             $evidences->where('stage', 'finishing')
@@ -294,7 +226,6 @@ class WaspangController extends Controller
 
         return $persiapanDone &&
             $instalasiDone &&
-            // $pengukuranDone &&
             $finishingDone;
     }
 
@@ -528,35 +459,23 @@ class WaspangController extends Controller
         abort_if(! $persiapanComplete, 403);
 
         $boqTotal = $materialBoqItems->count();
-        $boqUploaded = 0;
-
-        foreach ($materialBoqItems as $boq) {
-            $hasEvidence = $project->evidences
-                ->where('stage', 'instalasi')
-                ->where('evidence_type', 'progress_boq')
-                ->where('boq_item_id', $boq->id_boq)
-                ->count() > 0;
-
-            if ($hasEvidence) {
-                $boqUploaded++;
-            }
-        }
+        $uploadedBoqIds = $project->evidences->where('stage', 'instalasi')->where('evidence_type', 'progress_boq')
+            ->whereNotNull('boq_item_id')->keyBy('boq_item_id');
+        $boqUploaded = $materialBoqItems->filter(fn ($boq) => $uploadedBoqIds->has($boq->id_boq))->count();
 
         $instalasiComplete = $boqTotal > 0 && $boqUploaded >= $boqTotal;
         $pengukuranComplete = $this->isPengukuranUploaded($id);
         $finishingComplete = $this->isFinishingUploaded($id);
 
-        $revisionHistories = [];
-        foreach ($materialBoqItems as $boq) {
-            $revisionHistories[$boq->id_boq] = EvidenceRevisionHistory::where('project_id', $project->id_project)
-                ->where('stage', 'instalasi')
-                ->where('evidence_type', 'progress_boq')
-                ->whereHas('evidence', function ($q) use ($boq) {
-                    $q->where('boq_item_id', $boq->id_boq);
-                })
-                ->latest()
-                ->get();
-        }
+        $revisionHistories = $materialBoqItems->isEmpty() ? collect() : EvidenceRevisionHistory::query()
+            ->join('evidences', 'evidences.id_evidence', '=', 'evidence_revision_histories.evidence_id')
+            ->where('evidence_revision_histories.project_id', $project->id_project)
+            ->where('evidence_revision_histories.stage', 'instalasi')
+            ->where('evidence_revision_histories.evidence_type', 'progress_boq')
+            ->whereIn('evidences.boq_item_id', $materialBoqItems->pluck('id_boq'))
+            ->latest('evidence_revision_histories.created_at')
+            ->get(['evidence_revision_histories.*', 'evidences.boq_item_id'])
+            ->groupBy('boq_item_id');
 
         $project->setRelation('boqItems', $materialBoqItems);
 
@@ -1612,20 +1531,14 @@ class WaspangController extends Controller
         $round->finished_at = now();
         $round->save();
 
-        $items = BoqItem::where('lop_id', $lop->id_lop)->get();
+        $now = now();
+        $items = DB::table('boq_items')->where('lop_id', $lop->id_lop)->orderBy('id_boq')
+            ->selectRaw('? AS boq_survey_round_id, id_boq, designator_id, designator, item_name, unit, quantity_plan, quantity_survey, ? AS created_at, ? AS updated_at', [$round->id, $now, $now]);
 
-        foreach ($items as $item) {
-            BoqSurveyRoundItem::create([
-                'boq_survey_round_id' => $round->id,
-                'boq_item_id' => $item->id_boq,
-                'designator_id' => $item->designator_id,
-                'designator' => $item->designator,
-                'item_name' => $item->item_name,
-                'unit' => $item->unit,
-                'quantity_plan' => $item->quantity_plan,
-                'quantity_survey' => $item->quantity_survey,
-            ]);
-        }
+        BoqSurveyRoundItem::query()->insertUsing([
+            'boq_survey_round_id', 'boq_item_id', 'designator_id', 'designator', 'item_name', 'unit',
+            'quantity_plan', 'quantity_survey', 'created_at', 'updated_at',
+        ], $items);
     }
 
     /**
@@ -2342,6 +2255,7 @@ class WaspangController extends Controller
         $stage = $request->stage;
         $type = $request->evidence_type;
         $lopId = Lop::where('project_id', $project->id_project)->value('id_lop');
+        $boqItem = $request->boq_item_id ? BoqItem::find($request->boq_item_id) : null;
 
         foreach ($request->file('photos') as $photo) {
 
@@ -2372,7 +2286,7 @@ class WaspangController extends Controller
                 'status' => 'pending',
             ]);
 
-            $evidence->load('boqItem');
+            $evidence->setRelation('boqItem', $boqItem);
             $evidenceLabel = $this->evidenceLabel($evidence);
 
             ProjectActivityService::log([
@@ -2398,8 +2312,6 @@ class WaspangController extends Controller
 
         // UPDATE QUANTITY ACTUAL & REASON
         if ($request->boq_item_id) {
-            $boqItem = BoqItem::where('id_boq', $request->boq_item_id)->first();
-
             if ($boqItem) {
                 $designator = DB::table('designators')
                     ->where('id_designator', $boqItem->designator_id)

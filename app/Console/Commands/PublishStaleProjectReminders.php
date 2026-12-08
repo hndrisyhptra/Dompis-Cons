@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Models\ProjectActivityLog;
 use App\Models\ProjectAssignment;
 use App\Models\TelegramWebhookEvent;
 use App\Services\LopSCurveService;
@@ -41,16 +40,17 @@ class PublishStaleProjectReminders extends Command
         return TelegramWebhookEvent::where('event_type', 'project_stale_reminder')
             ->where('project_id', $projectId)
             ->when($lopId, fn ($q) => $q->where('lop_id', $lopId))
-            ->whereDate('created_at', now()->toDateString())
+            ->where('created_at', '>=', today())
+            ->where('created_at', '<', today()->addDay())
             ->exists();
     }
 
     /** @return array{0: int, 1: int} jumlah event dan jumlah LOP tanpa due date */
     protected function publishOverduePt3Projects(LopSCurveService $curve, int $graceDays): array
     {
-        $assignments = ProjectAssignment::with(['project.lop', 'admin', 'waspang'])
+        $assignments = ProjectAssignment::with(['project.lop.permitCategory', 'admin', 'waspang'])
             ->whereNotNull('waspang_id')
-            ->get();
+            ->lazyById(200);
 
         $published = 0;
         $skipped = 0;
@@ -63,23 +63,7 @@ class PublishStaleProjectReminders extends Command
                 continue;
             }
 
-            $lop->loadMissing([
-                'boqItems.designatorData',
-                'boqItems.designatorDataByCode',
-                'project.evidences.boqItem',
-                'project.lops',
-                'permitCategory',
-                'surveyRounds',
-                'stageHistories',
-                'measurementChecks',
-                'goliveSubmission',
-            ]);
-            $activityLogs = ProjectActivityLog::query()
-                ->where('project_id', $lop->project_id)
-                ->where('lop_id', $lop->id_lop)
-                ->oldest('created_at')
-                ->get();
-            $due = $curve->currentStageDue($lop, $activityLogs);
+            $due = $curve->currentStageDue($lop);
 
             if (! $due['ready'] || ! $due['due_date']) {
                 $skipped++;

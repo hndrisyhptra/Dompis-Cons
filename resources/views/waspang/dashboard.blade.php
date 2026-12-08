@@ -23,58 +23,6 @@
         </div>
     </div>
 
-    {{-- RE-CALCULATION BLOCK ALIGNED WITH INBOX LOGIC (SINKRONISASI 100%) --}}
-    @php
-        $allProjects = $projects ?? collect();
-
-        $statPreparation = 0;
-        $statInstallation = 0;
-        $statFinish = 0;
-
-        foreach ($allProjects as $proj) {
-            $evidences = $proj->evidences ?? collect();
-            $boqItems = $proj->boqItems ?? collect();
-
-            // 1. PERSIAPAN DONE
-            $persiapanDone = $evidences->where('stage', 'persiapan')->where('evidence_type', 'barang_tiba')->where('status', 'approved')->count() > 0
-                && $evidences->where('stage', 'persiapan')->where('evidence_type', 'perizinan')->where('status', 'approved')->count() > 0;
-
-            // 2. INSTALASI DONE
-            $materialBoqItems = $boqItems->filter(function ($boq) {
-                return str_starts_with($boq->designator, 'M-') || optional($boq->designatorData)->type === 'material';
-            });
-            $boqTotal = $materialBoqItems->count();
-            $boqDone = $materialBoqItems->filter(function ($boq) use ($evidences) {
-                return $evidences->where('stage', 'instalasi')->where('evidence_type', 'progress_boq')->where('boq_item_id', $boq->id_boq)->where('status', 'approved')->count() > 0;
-            })->count();
-            $instalasiDone = $boqTotal > 0 && $boqDone == $boqTotal;
-
-            // 3. FINISHING DONE
-            $finishingDone = $evidences->where('stage', 'finishing')->where('status', 'approved')->count() > 0;
-
-            // AKURASI KELULUSAN (PENGUKURAN DIABAIKAN KARENA OPSIONAL)
-            $isProjFinished = ($persiapanDone && $instalasiDone && $finishingDone);
-
-            if ($isProjFinished) {
-                $statFinish++;
-            } elseif ($instalasiDone) {
-                $statInstallation++;
-            } else {
-                $statPreparation++;
-            }
-        }
-
-        // Sinkronisasi data widget progress
-        $progressDone = $statFinish;
-        $progressPercent = $totalAssigned > 0 ? round(($progressDone / $totalAssigned) * 100) : 0;
-
-        // Mengambil update terakhir aktivitas berkas masuk
-        $lastUpdate = optional(
-            $allProjects->flatMap(fn($p) => $p->evidences ?? collect())
-                ->sortByDesc('updated_at')
-                ->first()
-        )->updated_at;
-    @endphp
 
     {{-- STATISTIK GRID CARDS --}}
     <div class="grid grid-cols-2 gap-3 px-4 -mt-4">

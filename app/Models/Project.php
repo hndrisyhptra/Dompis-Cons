@@ -429,25 +429,8 @@ class Project extends Model
         |--------------------------------------------------------------------------
         */
 
-        $stage = $lop?->stage; // ProjectStage|null (via lops.status_progress)
-        $effectiveStage = $stage;
-
-        if ($stage && ($stage->is_pause_type || $stage->is_terminal) && $lop->status_progress_before_hold) {
-            // HOLD/DROP: posisi utk progress bar pakai tahap SEBELUM
-            // di-hold/drop, bukan status hold/drop itu sendiri (yang tidak
-            // punya `sequence`).
-            $effectiveStage = ProjectStage::where('code', $lop->status_progress_before_hold)->first() ?? $stage;
-        }
-
-        // DRM sudah dikeluarkan dari alur aktif. Nilai pada LOP lama dan
-        // baris master dipertahankan untuk foreign key serta histori, tetapi
-        // seluruh pembacaan status menampilkannya sebagai Perizinan sampai
-        // rekonsiliasi data boleh dijalankan setelah migration freeze.
-        if ($effectiveStage?->code === 'drm') {
-            $effectiveStage = ProjectStage::where('code', 'perizinan')->first() ?? $effectiveStage;
-        }
-
-        $sequence = $effectiveStage?->sequence; // null = LOP belum ada / kode tak dikenal
+        $stageSummary = $this->progressStageContext();
+        $sequence = $stageSummary['effectiveStageSequence'];
 
         /*
         |--------------------------------------------------------------------------
@@ -581,7 +564,7 @@ class Project extends Model
         if ($sequence !== null) {
             // 11 tahap sequential (1..11) -> 0% di tahap pertama (Inisiasi),
             // 100% persis di tahap terakhir (Golive). 10 interval antar 11 titik.
-            $progress = (int) round((($sequence - 1) / 10) * 100);
+            $progress = $this->sequenceProgress($sequence);
         } else {
             // Fallback lama (project belum punya LOP / kode status tak
             // dikenal) -- pakai formula 4-boolean supaya tidak crash.
@@ -594,7 +577,7 @@ class Project extends Model
             $progress = (int) round(($doneStep / 4) * 100);
         }
 
-        $stageLabel = $effectiveStage?->label ?? match (true) {
+        $stageLabel = $stageSummary['effectiveStageLabel'] ?? match (true) {
             $finishingDone => 'Ready UT',
             $instalasiDone => 'Pengukuran',
             $persiapanDone => 'Instalasi',
@@ -612,16 +595,52 @@ class Project extends Model
             'finishingTotal' => $finishingTotal,
             'progress' => $progress,
             'stageLabel' => $stageLabel,
-            // --- Key baru (Stage 2 refactor), disiapkan utk Stage 3-6 ---
+            ...$stageSummary,
+        ];
+    }
+
+    public function listProgressSummary(): array
+    {
+        $stageSummary = $this->progressStageContext();
+        $sequence = $stageSummary['effectiveStageSequence'];
+
+        if ($sequence === null) {
+            return $this->progressSummary();
+        }
+
+        return [
+            ...$stageSummary,
+            'progress' => $this->sequenceProgress($sequence),
+            'stageLabel' => $stageSummary['effectiveStageLabel'],
+        ];
+    }
+
+    private function sequenceProgress(int $sequence): int
+    {
+        return (int) round((($sequence - 1) / 10) * 100);
+    }
+
+    private function progressStageContext(): array
+    {
+        $lop = $this->lop;
+        $stage = $lop?->stage;
+        $effectiveStage = $stage;
+
+        if ($stage && ($stage->is_pause_type || $stage->is_terminal) && $lop->status_progress_before_hold) {
+            $effectiveStage = $lop->stageBeforeHold ?? $stage;
+        }
+
+        // DRM historis ditampilkan sebagai Perizinan.
+        if ($effectiveStage?->code === 'drm') {
+            $effectiveStage = ProjectStage::where('code', 'perizinan')->first() ?? $effectiveStage;
+        }
+
+        return [
             'stageCode' => $stage?->code,
             'stageSequence' => $stage?->sequence,
             'phaseGroup' => $stage?->phase_group,
             'isHold' => (bool) ($stage?->is_pause_type),
             'isDrop' => (bool) ($stage?->is_terminal),
-            // --- Key baru (Stage 4 refactor) -- posisi EFEKTIF (fallback ke
-            // status_progress_before_hold saat HOLD/DROP, lihat bag. 4b di
-            // atas), dipakai stepper mobile Waspang supaya tetap tahu "lagi
-            // di tahap apa sebenarnya" walau LOP sedang di-hold/drop. ---
             'effectiveStageCode' => $effectiveStage?->code,
             'effectiveStageSequence' => $effectiveStage?->sequence,
             'effectiveStageLabel' => $effectiveStage?->label,

@@ -77,7 +77,7 @@ class LopSCurveServiceTest extends TestCase
         $lop = $this->lopWithRelations('MATARAM', 'MTR', []);
         $lop->status_progress = 'perizinan';
 
-        $due = app(LopSCurveService::class)->currentStageDue($lop, collect());
+        $due = app(LopSCurveService::class)->currentStageDue($lop);
 
         $this->assertTrue($due['ready']);
         $this->assertSame('permit_end', $due['target_key']);
@@ -93,7 +93,7 @@ class LopSCurveServiceTest extends TestCase
             'fi_completed_at' => '2026-11-20 16:00:00',
         ]));
 
-        $due = app(LopSCurveService::class)->currentStageDue($lop, collect());
+        $due = app(LopSCurveService::class)->currentStageDue($lop);
 
         $this->assertSame('golive_target', $due['target_key']);
         $this->assertSame('Golive', $due['target_label']);
@@ -159,6 +159,9 @@ class LopSCurveServiceTest extends TestCase
         $this->assertStringContainsString('Kurva-S Target &amp; Realisasi', $html);
         $this->assertStringContainsString('Kupang Outer/Flores', $html);
         $this->assertStringContainsString('Dasar Perhitungan Instalasi', $html);
+        $this->assertSame(1, substr_count($html, 'cdn.jsdelivr.net/npm/chart.js'));
+        $this->assertStringNotContainsString('tom-select.complete.min.js', $html);
+        $this->assertStringNotContainsString('select2.min.js', $html);
     }
 
     #[DataProvider('materialDeliveryProvider')]

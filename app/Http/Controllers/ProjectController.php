@@ -619,16 +619,7 @@ class ProjectController extends Controller
 
         $allowedPrograms = ['OSP', 'HEM', 'OLO', 'NODE B'];
 
-        // BASE QUERY: Harus sudah punya minimal 1 eviden (foto)
-        // NOTE: 'boqItems.designatorDataByCode' ikut di-eager-load supaya
-        // progressSummary() di view tidak memicu query tambahan per project (N+1).
-        $query = Project::with([
-            'evidences',
-            'boqItems.designatorData',
-            'boqItems.designatorDataByCode',
-            'assignment.waspang',
-            'lop',
-        ])->whereHas('evidences')
+        $query = Project::whereHas('evidences')
             ->where(function ($q) use ($allowedPrograms) {
                 $q->whereIn('program', $allowedPrograms)
                     ->orWhereHas('lop', function ($sub) use ($allowedPrograms) {
@@ -748,7 +739,17 @@ class ProjectController extends Controller
             $applyActiveFilter($query);
         }
 
-        $projects = $query->latest('updated_at')->paginate(10)->withQueryString();
+        $projects = $query->with(['assignment.waspang', 'lop.stage', 'lop.stageBeforeHold'])
+            ->withCount([
+                'evidences as pending_evidence_count' => fn ($evidence) => $evidence->where('status', 'pending'),
+                'evidences as approved_evidence_count' => fn ($evidence) => $evidence->where('status', 'approved'),
+                'evidences as rejected_evidence_count' => fn ($evidence) => $evidence->where('status', 'rejected'),
+            ])
+            ->latest('updated_at')->paginate(10)->withQueryString();
+
+        $progressSummaries = $projects->getCollection()->mapWithKeys(
+            fn (Project $project) => [$project->id_project => $project->listProgressSummary()],
+        );
 
         $availableBranches = Lop::whereNotNull('branch')->distinct()->pluck('branch');
         $availablePrograms = $allowedPrograms;
@@ -758,7 +759,8 @@ class ProjectController extends Controller
             'search',
             'availableBranches',
             'availablePrograms',
-            'tabCounts'
+            'tabCounts',
+            'progressSummaries',
         ));
     }
 
@@ -1598,10 +1600,11 @@ class ProjectController extends Controller
 
         $project = Project::with(['evidences' => function ($q) use ($onlyStages) {
             $q->where('status', 'approved')
+                ->select(['id_evidence', 'project_id', 'boq_item_id', 'stage', 'evidence_type', 'file_path'])
                 ->when(! empty($onlyStages), function ($sub) use ($onlyStages) {
                     $sub->whereIn('stage', $onlyStages); // Filter stage jika diklik tombol per-step
                 });
-        }])->findOrFail($id);
+        }, 'evidences.boqItem:id_boq,designator'])->findOrFail($id);
 
         $evidences = $project->evidences;
 
@@ -1612,37 +1615,41 @@ class ProjectController extends Controller
         // Nama file dinamis
         $suffix = $onlyStage ? '_'.ucfirst(str_replace(',', '-', $onlyStage)) : '_Semua_Eviden';
         $zipFileName = 'Eviden'.$suffix.'_'.Str::slug($project->project_name).'.zip';
-        $zipPath = storage_path('app/public/'.$zipFileName);
+        $zipPath = tempnam(sys_get_temp_dir(), 'dompis-eviden-');
 
-        $zip = new ZipArchive;
-
-        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true) {
-            foreach ($evidences as $evidence) {
-                // Membaca relasi untuk menyematkan nama designator ke file fisik jika ada
-                $evidence->load('boqItem');
-                $designatorCode = $evidence->boqItem ? '_'.Str::slug($evidence->boqItem->designator) : '';
-
-                $filePath = public_path('storage/'.$evidence->file_path);
-
-                if (file_exists($filePath) && is_file($filePath)) {
-                    $folderInsideZip = $evidence->stage.'/'.$evidence->evidence_type.'/';
-                    $fileExtension = pathinfo($filePath, PATHINFO_EXTENSION);
-
-                    // Menyertakan kode designator ke nama file di dalam ZIP agar informatif sewaktu dibuka admin
-                    $fileNameInsideZip = $folderInsideZip.now()->format('Ymd').$designatorCode.'_'.uniqid().'.'.$fileExtension;
-
-                    $zip->addFile($filePath, $fileNameInsideZip);
-                }
-            }
-            $zip->close();
-        }
-
-        if (! file_exists($zipPath)) {
+        if ($zipPath === false) {
             return back()->with('error', 'Gagal membuat file arsip kompresi.');
         }
 
-        if (ob_get_level()) {
-            ob_end_clean();
+        $zip = new ZipArchive;
+        $ready = false;
+
+        try {
+            if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true) {
+                foreach ($evidences as $evidence) {
+                    $filePath = public_path('storage/'.$evidence->file_path);
+                    if (! is_file($filePath)) {
+                        continue;
+                    }
+
+                    $designatorCode = $evidence->boqItem ? '_'.Str::slug($evidence->boqItem->designator) : '';
+                    $folder = $evidence->stage.'/'.$evidence->evidence_type.'/';
+                    $extension = pathinfo($filePath, PATHINFO_EXTENSION);
+                    $name = $folder.now()->format('Ymd').$designatorCode.'_'.uniqid().'.'.$extension;
+
+                    $zip->addFile($filePath, $name);
+                }
+                $hasFiles = $zip->numFiles > 0;
+                $ready = $zip->close() && $hasFiles;
+            }
+        } finally {
+            if (! $ready && is_file($zipPath)) {
+                unlink($zipPath);
+            }
+        }
+
+        if (! $ready) {
+            return back()->with('error', 'Gagal membuat file arsip kompresi.');
         }
 
         return response()->download($zipPath, $zipFileName)->deleteFileAfterSend(true);

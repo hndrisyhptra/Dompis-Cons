@@ -130,18 +130,17 @@
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                     @forelse($projects as $project)
                         @php
-                            $items = $project->evidences ?? collect();
                             $projectId = $project->id_project;
                             $waspang = optional($project->assignment)->waspang;
 
-                            $pendingCount = $items->where('status', 'pending')->count();
-                            $approvedCount = $items->where('status', 'approved')->count();
-                            $rejectedCount = $items->where('status', 'rejected')->count();
+                            $pendingCount = $project->pending_evidence_count;
+                            $approvedCount = $project->approved_evidence_count;
+                            $rejectedCount = $project->rejected_evidence_count;
 
                             // PROGRESS KESELURUHAN: dihitung dari sequence 11-tahap LOP
                             // (persis 100% di Golive), sama persis dengan
                             // Project::progressSummary() yang dipakai di admin lain.
-                            $summary = $project->progressSummary();
+                            $summary = $progressSummaries[$projectId];
                             $progressPercent = $summary['progress'] ?? 0;
 
                             // Section AH/AJ: kolom "Progress Approval" TIDAK lagi

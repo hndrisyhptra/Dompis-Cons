@@ -43,6 +43,25 @@ class LopSCurveService
 
     public function build(Lop $lop, Collection $activityLogs): array
     {
+        $curve = $this->buildTarget($lop);
+
+        if (($lop->project?->lops->count() ?? 0) > 1
+            && ($lop->project?->evidences ?? collect())->whereNull('boq_item_id')->isNotEmpty()) {
+            $curve['warnings']->push('Project memiliki beberapa LOP. Eviden lama tanpa referensi BOQ hanya dihitung jika activity log-nya menunjuk LOP ini.');
+        }
+
+        $schedule = $curve['target'];
+        $curve['realization'] = $curve['ready']
+            ? $this->realizationSeries($lop, $activityLogs, $curve['boq'], $schedule)
+            : collect();
+        $curve['milestones'] = $this->milestones($lop, $activityLogs, $schedule);
+        unset($curve['boq']);
+
+        return $curve;
+    }
+
+    private function buildTarget(Lop $lop, bool $includeIncompleteBoq = true): array
+    {
         $warnings = collect();
         $startDate = $this->asDate($lop->start_tgl)?->startOfDay();
         $permitCategory = mb_strtoupper(trim((string) $lop->permitCategory?->name));
@@ -64,6 +83,11 @@ class LopSCurveService
             ? null
             : (in_array($permitCategory, self::LONG_PERMIT_CATEGORIES, true) ? 21 : 7);
 
+        $ready = $startDate !== null && $permitDays !== null && $delivery['days'] !== null;
+        if (! $ready && ! $includeIncompleteBoq) {
+            return ['ready' => false, 'warnings' => $warnings, 'target' => $this->emptySchedule()];
+        }
+
         $boq = $this->boqSummary($lop);
         $installationDays = array_sum($boq['days']);
 
@@ -71,12 +95,6 @@ class LopSCurveService
             $warnings->push('BOQ belum memiliki designator kategori KABEL, TIANG, atau GALIAN. Durasi Instalasi menjadi 0 hari.');
         }
 
-        if (($lop->project?->lops->count() ?? 0) > 1
-            && ($lop->project?->evidences ?? collect())->whereNull('boq_item_id')->isNotEmpty()) {
-            $warnings->push('Project memiliki beberapa LOP. Eviden lama tanpa referensi BOQ hanya dihitung jika activity log-nya menunjuk LOP ini.');
-        }
-
-        $ready = $startDate !== null && $permitDays !== null && $delivery['days'] !== null;
         $surveyDays = 7;
         $goliveDays = 3;
         $totalDays = $ready
@@ -95,10 +113,6 @@ class LopSCurveService
             )
             : $this->emptySchedule();
 
-        $realization = $ready
-            ? $this->realizationSeries($lop, $activityLogs, $boq, $schedule)
-            : collect();
-
         return [
             'ready' => $ready,
             'warnings' => $warnings->values(),
@@ -114,8 +128,7 @@ class LopSCurveService
                 'total_days' => $totalDays,
             ],
             'target' => $schedule,
-            'realization' => $realization,
-            'milestones' => $this->milestones($lop, $activityLogs, $schedule),
+            'boq' => $boq,
         ];
     }
 
@@ -126,9 +139,9 @@ class LopSCurveService
      *
      * @return array{ready: bool, stage_code: string, target_key: ?string, target_label: ?string, due_date: ?CarbonImmutable, warnings: Collection}
      */
-    public function currentStageDue(Lop $lop, Collection $activityLogs): array
+    public function currentStageDue(Lop $lop): array
     {
-        $curve = $this->build($lop, $activityLogs);
+        $curve = $this->buildTarget($lop, includeIncompleteBoq: false);
         $stage = mb_strtolower(trim((string) $lop->status_progress));
         $targetKey = match ($stage) {
             'inisiasi', 'survey' => 'survey_end',

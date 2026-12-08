@@ -1,4 +1,5 @@
-<div x-show="detailMode === 'staging'" x-cloak class="space-y-4">
+<template x-if="detailMode === 'staging'">
+<div class="space-y-4">
     <div class="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
         <div class="border-b border-gray-200 p-5 dark:border-gray-800">
             <div class="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
@@ -177,10 +178,10 @@
                             </button>
 
                             <div x-show="expandedMatrixLops[lop.lop_id]" x-collapse x-cloak class="border-t border-gray-100 bg-gray-50 px-4 py-3 dark:border-gray-800 dark:bg-gray-950/50">
-                                <div x-show="lop.activities.length === 0" class="py-3 text-center text-xs font-semibold text-gray-400">
+                                <div x-show="!lop.activities?.length" class="py-3 text-center text-xs font-semibold text-gray-400">
                                     Tidak ada aktivitas operasional pada tanggal terpilih.
                                 </div>
-                                <template x-for="activity in lop.activities" :key="activity.id">
+                                <template x-for="activity in (lop.activities || [])" :key="activity.id">
                                     <div class="flex items-start gap-3 border-b border-gray-200 py-2 last:border-0 dark:border-gray-800">
                                         <span class="w-10 shrink-0 text-[10px] font-black text-blue-600" x-text="activity.time"></span>
                                         <div class="min-w-0 flex-1">
@@ -201,3 +202,4 @@
         </div>
     </div>
 </div>
+</template>

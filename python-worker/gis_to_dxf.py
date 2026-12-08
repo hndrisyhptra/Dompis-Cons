@@ -48,6 +48,7 @@ import argparse
 import json
 import math
 import sys
+from collections import defaultdict
 
 try:
     import ezdxf
@@ -141,27 +142,56 @@ def cluster_points_by_proximity(coords, radius):
     n = len(coords)
     visited = [False] * n
     clusters = []
+    cell_size = abs(radius) or 1
+    radius_squared = radius ** 2
+
+    cells = [None] * n
+    unvisited_by_cell = defaultdict(set)
+    for i, (x, y) in enumerate(coords):
+        if math.isfinite(x) and math.isfinite(y):
+            cell = (math.floor(x / cell_size), math.floor(y / cell_size))
+            cells[i] = cell
+            unvisited_by_cell[cell].add(i)
 
     for i in range(n):
         if visited[i]:
             continue
 
+        cell = cells[i]
+        if cell is None:
+            clusters.append([i])
+            continue
+
         stack = [i]
         visited[i] = True
+        unvisited_by_cell[cell].remove(i)
         cluster = []
 
         while stack:
             cur = stack.pop()
             cluster.append(cur)
             cx, cy = coords[cur]
+            cell_x, cell_y = cells[cur]
+            nearby = []
 
-            for j in range(n):
-                if visited[j]:
-                    continue
-                jx, jy = coords[j]
-                if (jx - cx) ** 2 + (jy - cy) ** 2 <= radius ** 2:
-                    visited[j] = True
-                    stack.append(j)
+            # Dalam radius satu ukuran sel, kandidat hanya bisa berada di sembilan sel ini.
+            for x in range(cell_x - 1, cell_x + 2):
+                for y in range(cell_y - 1, cell_y + 2):
+                    candidates = unvisited_by_cell.get((x, y))
+                    if not candidates:
+                        continue
+
+                    matched = [
+                        j for j in candidates
+                        if (coords[j][0] - cx) ** 2 + (coords[j][1] - cy) ** 2 <= radius_squared
+                    ]
+                    candidates.difference_update(matched)
+                    nearby.extend(matched)
+
+            # Pertahankan urutan traversal indeks yang dipakai implementasi lama.
+            for j in sorted(nearby):
+                visited[j] = True
+                stack.append(j)
 
         clusters.append(cluster)
 

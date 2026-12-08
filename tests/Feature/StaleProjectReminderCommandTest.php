@@ -31,7 +31,15 @@ class StaleProjectReminderCommandTest extends TestCase
 
     public function test_overdue_pt3_lop_notifies_assigner_waspang_and_pm_once_per_day(): void
     {
+        DB::enableQueryLog();
+        DB::flushQueryLog();
         $this->artisan('webhook:publish-stale-project-reminders')->assertSuccessful();
+        $queries = implode("\n", array_column(DB::getQueryLog(), 'query'));
+        DB::disableQueryLog();
+
+        foreach (['project_activity_logs', 'lop_stage_histories', 'lop_measurement_checks', 'evidences'] as $table) {
+            $this->assertStringNotContainsString($table, $queries);
+        }
 
         $this->assertDatabaseHas('telegram_webhook_events', [
             'event_type' => 'project_stale_reminder',

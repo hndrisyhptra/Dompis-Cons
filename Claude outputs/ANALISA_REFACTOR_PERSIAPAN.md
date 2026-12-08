@@ -1,5 +1,14 @@
 # Analisa & Audit — Refactor Upload LOP + Sub-Step Persiapan (PT3/Reguler)
 
+> **PEMBARUAN HANDOVER 7 OKTOBER 2026:** gunakan
+> [`HANDOVER_DOMPIS_CONS.md`](../HANDOVER_DOMPIS_CONS.md) sebagai ringkasan
+> kondisi terbaru dan [`AGENTS.md`](../AGENTS.md) sebagai aturan kerja Codex.
+> Audit database 7 Oktober menemukan bahwa migration ledger, baseline SQL,
+> dan schema fisik belum sepenuhnya selaras; kolom status project induk masih
+> ada secara fisik pada database lokal. Karena itu, klaim historis di bawah
+> bahwa semua kolom parent sudah dihapus tidak boleh dijadikan dasar untuk
+> menjalankan migration secara massal.
+
 > **HANDOFF UNTUK CLAUDE — WAJIB BACA BAGIAN INI TERLEBIH DAHULU**
 >
 > Dokumen ini bersifat kronologis. Bagian A–R berisi audit, keputusan, implementasi, dan rencana pada saat masing-masing bagian ditulis. Beberapa rencana lama sudah diselesaikan atau dibatalkan. **Kondisi aplikasi yang berlaku saat ini adalah bagian “Ringkasan Kondisi Terkini” di bawah serta bagian S–T.** Jika ada pertentangan, kondisi terkini mengalahkan catatan historis.

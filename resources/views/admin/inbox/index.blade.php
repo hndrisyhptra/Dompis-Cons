@@ -60,10 +60,10 @@
                 @php
                     $project = $item->project;
                     $lop = $project?->lop;
-                    $waspang = $project?->assignments?->first()?->waspang;
+                    $waspang = $project?->assignment?->waspang;
                     
                     // Hitung berkas yang statusnya masih pending khusus project ini
-                    $pendingEvidences = $project?->evidences?->where('status', 'pending')->count() ?? 0;
+                    $pendingEvidences = (int) $project->pending_evidence_count;
                 @endphp
 
                 <div class="group hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-all duration-150">

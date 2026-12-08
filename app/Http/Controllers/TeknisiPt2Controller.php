@@ -21,121 +21,37 @@ use Illuminate\Support\Facades\DB;
 
 class TeknisiPt2Controller extends Controller
 {
-   public function index()
+    public function index()
     {
-        $user = Auth::user();
+        $userId = Auth::user()->id_user;
+        $assignedLops = Pt2Lop::query()
+            ->select(['id_pt2_lop', 'is_golive'])
+            ->with('surveys:pt2_lop_id,pm_approval_status')
+            ->withExists('mancores')
+            ->withMax('evidences', 'updated_at')
+            ->whereHas('assignment', fn ($query) => $query->where('teknisi_id', $userId))
+            ->get();
 
-        // Ambil semua LOP PT2 yang di-assign ke teknisi
-        $assignedLops = Pt2Lop::with([
-            'project',
-            'evidences',
-            'boqItems.designatorData',
-            'surveys'
-        ])
-        ->whereHas('assignment', function ($query) use ($user) {
-            $query->where('teknisi_id', $user->id_user);
-        })
-        ->get();
-
-        /*
-        |--------------------------------------------------------------------------
-        | STATISTIK LOP
-        |--------------------------------------------------------------------------
-        */
-
-        $statOnProgress = 0;
-        $statWaitingApproval = 0;
         $statFinish = 0;
+        $statWaitingApproval = 0;
 
         foreach ($assignedLops as $lop) {
-
-            /*
-            |--------------------------------------------------------------------------
-            | PRIORITAS UTAMA:
-            | is_golive pada LOP
-            |--------------------------------------------------------------------------
-            */
-
             if ((int) $lop->is_golive === 1) {
-
-                // Project/LOP sudah Go Live
                 $statFinish++;
-
-                continue;
-            }
-
-            /*
-            |--------------------------------------------------------------------------
-            | Jika belum Go Live, cek apakah sedang Review
-            |--------------------------------------------------------------------------
-            */
-
-            $survey = $lop->surveys->first();
-
-            /*
-            |--------------------------------------------------------------------------
-            | Mancore sudah dibuat = sudah masuk proses review
-            |--------------------------------------------------------------------------
-            */
-
-            $mancore = MancorePt2::where(
-                'pt2_lop_id',
-                $lop->id_pt2_lop
-            )->first();
-
-            if (
-                $mancore ||
-                ($survey && $survey->pm_approval_status === 'approved')
-            ) {
-
+            } elseif ($lop->mancores_exists || $lop->surveys->first()?->pm_approval_status === 'approved') {
                 $statWaitingApproval++;
-
-            } else {
-
-                $statOnProgress++;
             }
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | TOTAL
-        |--------------------------------------------------------------------------
-        */
-
         $totalAssigned = $assignedLops->count();
-
-        $activeProjectsCount =
-            $statOnProgress + $statWaitingApproval;
-
-        /*
-        |--------------------------------------------------------------------------
-        | PROGRESS PENYELESAIAN
-        |--------------------------------------------------------------------------
-        */
-
+        $activeProjectsCount = $totalAssigned - $statFinish;
+        $statOnProgress = $activeProjectsCount - $statWaitingApproval;
         $progressDone = $statFinish;
-
-        $progressPercent = $totalAssigned > 0
-            ? round(($progressDone / $totalAssigned) * 100)
-            : 0;
-
-        /*
-        |--------------------------------------------------------------------------
-        | UPDATE EVIDENCE TERAKHIR
-        |--------------------------------------------------------------------------
-        */
-
-        $lastUpdate = optional(
-            $assignedLops
-                ->flatMap(function ($lop) {
-                    return $lop->evidences ?? collect();
-                })
-                ->sortByDesc('updated_at')
-                ->first()
-        )->updated_at;
+        $progressPercent = $totalAssigned > 0 ? round(($progressDone / $totalAssigned) * 100) : 0;
+        $lastEvidenceUpdate = $assignedLops->max('evidences_max_updated_at');
+        $lastUpdate = $lastEvidenceUpdate ? \Illuminate\Support\Carbon::parse($lastEvidenceUpdate) : null;
 
         return view('teknisi.dashboard', compact(
-            'assignedLops',
             'totalAssigned',
             'activeProjectsCount',
             'statOnProgress',

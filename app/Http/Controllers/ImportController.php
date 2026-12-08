@@ -19,6 +19,7 @@ use App\Models\DismantlePt2;
 use App\Models\MancorePt2;
 use App\Models\Package as PackageModel;
 use App\Models\DesignatorPackagePrice;
+use App\Services\BoqWorkbookExport;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Illuminate\Http\Request;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -672,7 +673,7 @@ class ImportController extends Controller
                 ->leftJoinSub($boqSub, 'b', fn ($join) => $join->on('b.pt2_lop_id', '=', 'l.id_pt2_lop'))
                 ->orderByDesc('p.id_pt2_project')
                 ->orderBy('l.id_pt2_lop')
-                ->get([
+                ->select([
                     'p.pid',
                     'p.pid_sap',
                     'p.project_name',
@@ -689,7 +690,7 @@ class ImportController extends Controller
                     'l.sdi_approval_status as lop_sdi_approval',
                     \Illuminate\Support\Facades\DB::raw('COALESCE(a.assignment_count, 0) as assignment_count'),
                     \Illuminate\Support\Facades\DB::raw('COALESCE(b.boq_count, 0) as boq_count'),
-                ]);
+                ])->cursor();
 
             $headers = [
                 'PID', 'PID SAP', 'Nama Project', 'Program',
@@ -744,7 +745,7 @@ class ImportController extends Controller
                 ->leftJoin('lops as l', 'l.project_id', '=', 'p.id_project')
                 ->orderByDesc('p.id_project')
                 ->orderBy('l.id_lop')
-                ->get([
+                ->select([
                     'p.pid',
                     'p.pid_sap',
                     'p.project_name',
@@ -764,7 +765,7 @@ class ImportController extends Controller
                     'l.status_progress',
                     'l.sdi_approval_status',
                     'l.is_golive',
-                ]);
+                ])->cursor();
 
             $headers = [
                 'PID', 'PID SAP', 'Nama Project', 'Program', 'Execution Type', 'Status Progress',
@@ -2455,11 +2456,7 @@ private function buildRegularPidMatrix(array $regions, $programs, array $statusO
             ->orderBy('l.id_lop')
             ->orderBy('d.type')
             ->orderBy('d.designator')
-            ->get();
-
-        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
-        $sheet = $spreadsheet->getActiveSheet();
-        $sheet->setTitle('Data BOQ');
+            ->cursor();
 
         $headers = [
             'PID', 'PID SAP Project', 'Nama Project', 'Mitra',
@@ -2468,64 +2465,33 @@ private function buildRegularPidMatrix(array $regions, $programs, array $statusO
             'Qty Plan', 'Qty Actual', 'Harga Satuan', 'Total Harga',
         ];
 
-        $sheet->fromArray($headers, null, 'A1');
+        $cells = $rows->map(fn ($row) => [
+            $row->pid ?? '-',
+            $row->project_pid_sap ?? '-',
+            $row->project_name ?? '-',
+            $row->mitra_name ?? '-',
+            $row->id_ihld ?? '-',
+            $row->lop_name ?? '-',
+            $row->lop_pid_sap ?? '-',
+            $row->branch ?? '-',
+            $row->sto ?? '-',
+            $row->package_name ?? '-',
+            $row->designator ?? '-',
+            $row->type === 'jasa' ? 'Jasa' : ($row->type === 'material' ? 'Material' : ($row->type ?? '-')),
+            $row->item_name ?? '-',
+            $row->unit ?? '-',
+            (float) $row->quantity_plan,
+            (float) $row->quantity_actual,
+            (float) $row->unit_price,
+            (float) $row->total_price,
+        ]);
 
-        $rowIndex = 2;
-        foreach ($rows as $row) {
-            $sheet->fromArray([
-                $row->pid ?? '-',
-                $row->project_pid_sap ?? '-',
-                $row->project_name ?? '-',
-                $row->mitra_name ?? '-',
-                $row->id_ihld ?? '-',
-                $row->lop_name ?? '-',
-                $row->lop_pid_sap ?? '-',
-                $row->branch ?? '-',
-                $row->sto ?? '-',
-                $row->package_name ?? '-',
-                $row->designator ?? '-',
-                $row->type === 'jasa' ? 'Jasa' : ($row->type === 'material' ? 'Material' : ($row->type ?? '-')),
-                $row->item_name ?? '-',
-                $row->unit ?? '-',
-                (float) $row->quantity_plan,
-                (float) $row->quantity_actual,
-                (float) $row->unit_price,
-                (float) $row->total_price,
-            ], null, 'A' . $rowIndex);
-            $rowIndex++;
-        }
-
-        $lastColumn = $sheet->getHighestColumn();
-        $lastRow = $sheet->getHighestRow();
-
-        $sheet->getStyle('A1:' . $lastColumn . '1')->getFont()->setBold(true);
-        $sheet->getStyle('A1:' . $lastColumn . '1')->getFill()
-            ->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)
-            ->getStartColor()->setRGB('DBEAFE');
-
-        // Format kolom Harga Satuan (Q) & Total Harga (R) sebagai angka ribuan.
-        if ($lastRow >= 2) {
-            $sheet->getStyle('Q2:R' . $lastRow)
-                ->getNumberFormat()
-                ->setFormatCode('#,##0');
-        }
-
-        foreach (range('A', $lastColumn) as $columnId) {
-            $sheet->getColumnDimension($columnId)->setAutoSize(true);
-        }
-
-        $sheet->freezePane('A2');
-        $sheet->setAutoFilter('A1:' . $lastColumn . $lastRow);
-
-        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
-
+        $path = app(BoqWorkbookExport::class)->write($headers, $cells);
         $fileName = 'data-boq-' . now()->format('Y-m-d_His') . '.xlsx';
 
-        return response()->streamDownload(function () use ($writer) {
-            $writer->save('php://output');
-        }, $fileName, [
+        return response()->download($path, $fileName, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        ]);
+        ])->deleteFileAfterSend(true);
     }
 
     public function downloadPidTemplate()

@@ -114,6 +114,11 @@ class Lop extends Model
         return $this->belongsTo(ProjectStage::class, 'status_progress', 'code');
     }
 
+    public function stageBeforeHold()
+    {
+        return $this->belongsTo(ProjectStage::class, 'status_progress_before_hold', 'code');
+    }
+
     public function permitCategory()
     {
         return $this->belongsTo(PermitCategory::class, 'permit_category_id', 'id');

@@ -1202,24 +1202,30 @@ class DashboardController extends Controller
     public function tracking($project)
     {
         $project = Project::with([
-            'lop',
+            'lop.stage',
             'evidences',
-            'activityLogs.user',
-            'activityLogs.targetUser',
-            'activityLogs.evidence',
             'boqItems.designatorData',
+            'boqItems.designatorDataByCode',
         ])->where('id_project', $project)->firstOrFail();
 
-        $logs = ProjectActivityLog::with([
-            'user',
-            'targetUser',
-            'evidence',
-        ])
-            ->where('project_id', $project->id_project)
-            ->latest()
-            ->get();
+        $activity = ProjectActivityLog::query()->where('project_id', $project->id_project);
+        $assignedAt = (clone $activity)->whereIn('activity_type', ['assign_waspang', 'reassign_waspang'])
+            ->oldest()->first(['created_at'])?->created_at;
+        $loggedStages = (clone $activity)->whereNotNull('stage')->distinct()->pluck('stage')->flip();
 
-        return view('admin.projects.tracking', compact('project', 'logs'));
+        $logs = $activity->with(['user', 'targetUser', 'evidence'])
+            ->latest()->orderByDesc('id_project_activity')
+            ->paginate(30, ['*'], 'activity_page')->withQueryString();
+
+        $boqIds = $logs->getCollection()->filter(fn ($log) => isset($log->meta['quantity_actual']))
+            ->map(fn ($log) => $log->meta['boq_item_id'] ?? null)
+            ->filter()->unique()->values();
+        $boqProgressCategories = $boqIds->isEmpty() ? collect() : DB::table('boq_items')
+            ->join('designators', 'designators.id_designator', '=', 'boq_items.designator_id')
+            ->whereIn('boq_items.id_boq', $boqIds)
+            ->pluck('designators.progress_category', 'boq_items.id_boq');
+
+        return view('admin.projects.tracking', compact('project', 'logs', 'assignedAt', 'loggedStages', 'boqProgressCategories'));
     }
 
     /**
@@ -1355,61 +1361,12 @@ class DashboardController extends Controller
     public function adminInbox(Request $request)
     {
         $search = $request->search;
-        $isSuperTif = auth()->user()?->role === 'super_tif';
-
-        $assignments = ProjectAssignment::with([
-            'project.lop',
-            'project.evidences',
-            'project.boqItems',
-            'waspang',
-            'admin',
-        ])
-            ->where('assigned_by', auth()->user()->id_user)
-            ->latest()
-            ->get()
-            ->filter(function ($assignment) use ($isSuperTif) {
-                if (!$assignment->project) {
-                    return false;
-                }
-
-                if ($isSuperTif && strtoupper(trim((string) $assignment->project->program)) === 'KONSTRUKSI EKSTERNAL') {
-                    return false;
-                }
-
-                $summary = $assignment->project->progressSummary();
-
-                return $summary['progress'] < 100;
-            });
-
-        if ($search) {
-            $assignments = $assignments->filter(function ($assignment) use ($search) {
-                $project = $assignment->project;
-                $lop = $project?->lop;
-
-                return str_contains(strtolower($project?->pid ?? ''), strtolower($search))
-                    || str_contains(strtolower($project?->pid_sap ?? ''), strtolower($search))
-                    || str_contains(strtolower($project?->project_name ?? ''), strtolower($search))
-                    || str_contains(strtolower($lop?->lop_name ?? ''), strtolower($search))
-                    || str_contains(strtolower($lop?->sto ?? ''), strtolower($search))
-                    || str_contains(strtolower($lop?->branch ?? ''), strtolower($search));
-            });
-        }
-
-            $assignments = $assignments->values();
-
-            $page = request()->get('page', 1);
-            $perPage = 20;
-
-            $assignments = new LengthAwarePaginator(
-                $assignments->forPage($page, $perPage),
-                $assignments->count(),
-                $perPage,
-                $page,
-                [
-                    'path' => request()->url(),
-                    'query' => request()->query(),
-                ]
-            );
+        $assignments = $this->paginateRegularAssignments($request, complete: false);
+        $projects = new \Illuminate\Database\Eloquent\Collection($assignments->getCollection()->pluck('project')->unique('id_project')->all());
+        $projects->loadMissing('assignment.waspang');
+        $projects->loadCount([
+            'evidences as pending_evidence_count' => fn ($query) => $query->where('status', 'pending'),
+        ]);
 
         return view('admin.inbox.index', compact('assignments', 'search'));
     }
@@ -1478,63 +1435,46 @@ class DashboardController extends Controller
     public function adminHistory(Request $request)
     {
         $search = $request->search;
+        $assignments = $this->paginateRegularAssignments($request, complete: true);
+
+        return view('admin.inbox.history', compact('assignments', 'search'));
+    }
+
+    private function paginateRegularAssignments(Request $request, bool $complete): LengthAwarePaginator
+    {
+        $search = strtolower((string) $request->search);
         $isSuperTif = auth()->user()?->role === 'super_tif';
 
-        $assignments = ProjectAssignment::with([
-            'project.lop',
-            'project.evidences',
-            'project.boqItems',
-            'waspang',
-            'admin',
-        ])
+        $assignments = ProjectAssignment::with(['project.lop.stage', 'project.lop.stageBeforeHold'])
             ->where('assigned_by', auth()->user()->id_user)
             ->latest()
             ->get()
-            ->filter(function ($assignment) use ($isSuperTif) {
-                if (!$assignment->project) {
-                    return false;
-                }
-
-                if ($isSuperTif && strtoupper(trim((string) $assignment->project->program)) === 'KONSTRUKSI EKSTERNAL') {
-                    return false;
-                }
-
-                $summary = $assignment->project->progressSummary();
-
-                return $summary['progress'] >= 100;
-            });
-
-        if ($search) {
-            $assignments = $assignments->filter(function ($assignment) use ($search) {
+            ->filter(function (ProjectAssignment $assignment) use ($isSuperTif, $search, $complete): bool {
                 $project = $assignment->project;
-                $lop = $project?->lop;
 
-                return str_contains(strtolower($project?->pid ?? ''), strtolower($search))
-                    || str_contains(strtolower($project?->pid_sap ?? ''), strtolower($search))
-                    || str_contains(strtolower($project?->project_name ?? ''), strtolower($search))
-                    || str_contains(strtolower($lop?->lop_name ?? ''), strtolower($search))
-                    || str_contains(strtolower($lop?->sto ?? ''), strtolower($search))
-                    || str_contains(strtolower($lop?->branch ?? ''), strtolower($search));
-            });
-        }
+                if (! $project || ($isSuperTif && strtoupper(trim((string) $project->program)) === 'KONSTRUKSI EKSTERNAL')) {
+                    return false;
+                }
 
-        $assignments = $assignments->values();
+                $lop = $project->lop;
+                if ($search && ! collect([$project->pid, $project->pid_sap, $project->project_name, $lop?->lop_name, $lop?->sto, $lop?->branch])
+                    ->contains(fn ($value) => str_contains(strtolower((string) $value), $search))) {
+                    return false;
+                }
 
-        $page = request()->get('page', 1);
+                return ($project->listProgressSummary()['progress'] >= 100) === $complete;
+            })->values();
+
+        $page = LengthAwarePaginator::resolveCurrentPage();
         $perPage = 20;
 
-        $assignments = new LengthAwarePaginator(
+        return new LengthAwarePaginator(
             $assignments->forPage($page, $perPage),
             $assignments->count(),
             $perPage,
             $page,
-            [
-                'path' => request()->url(),
-                'query' => request()->query(),
-            ]
+            ['path' => $request->url(), 'query' => $request->query()],
         );
-
-        return view('admin.inbox.history', compact('assignments', 'search'));
     }
 
     /**

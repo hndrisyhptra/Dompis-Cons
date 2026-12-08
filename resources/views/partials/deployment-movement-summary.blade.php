@@ -16,7 +16,7 @@
 
 <style>[x-cloak] { display: none !important; }</style>
 
-<div x-data="deploymentMovementSummary()" x-init="init()" class="space-y-5">
+<div x-data="deploymentMovementSummary()" class="space-y-5">
     <div class="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-4">
         <div class="flex items-start gap-3">
             <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
@@ -257,6 +257,9 @@
 
 <script>
     function deploymentMovementSummary() {
+        let stepsForMatrix;
+        let columnsForMatrix;
+
         return {
             branches: @json($summary['branches']),
             stageGroups: @json($summary['stage_groups']),
@@ -275,8 +278,6 @@
             regions() {
                 return [...new Set(this.branches.map((branch) => branch.region))].sort();
             },
-
-            init() {},
 
             setDetailMode(mode) {
                 this.detailMode = mode;
@@ -321,6 +322,8 @@
             },
 
             matrixSteps() {
+                if (stepsForMatrix) return stepsForMatrix;
+
                 const steps = this.stageGroups.map((step) => ({
                     code: step.code,
                     label: step.label,
@@ -343,15 +346,17 @@
                     });
                 }
 
-                return steps;
+                stepsForMatrix = steps;
+                return stepsForMatrix;
             },
 
             matrixColumns() {
-                return this.matrixSteps().flatMap((step) => step.substeps.map((substep) => ({
+                columnsForMatrix ??= this.matrixSteps().flatMap((step) => step.substeps.map((substep) => ({
                     ...substep,
                     step_code: step.code,
                     step_label: step.label,
                 })));
+                return columnsForMatrix;
             },
 
             filteredMatrixBranches() {

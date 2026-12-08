@@ -31,25 +31,11 @@ class DeploymentMovementSummaryService
         $end = $date->addDay();
         $branchExpression = "UPPER(TRIM(COALESCE(NULLIF(l.branch, ''), NULLIF(p.branch, ''), 'TANPA BRANCH')))";
 
-        $lopScope = DB::table('lops as l')
-            ->leftJoin('projects as p', 'p.id_project', '=', 'l.project_id')
-            ->selectRaw("{$branchExpression} as branch");
-
-        // Grouping dilakukan di query luar agar tetap kompatibel dengan
-        // MySQL/MariaDB yang mengaktifkan ONLY_FULL_GROUP_BY.
-        $lopTotals = DB::query()
-            ->fromSub($lopScope, 'lop_scope')
-            ->select('branch')
-            ->selectRaw('COUNT(*) as total_lops')
-            ->groupBy('branch')
-            ->get();
-
         $allLopsByBranch = DB::table('lops as l')
             ->leftJoin('projects as p', 'p.id_project', '=', 'l.project_id')
             ->leftJoin('project_stages as ps', 'ps.code', '=', 'l.status_progress')
             ->select([
                 'l.id_lop',
-                'l.project_id',
                 'l.pid_sap',
                 'l.lop_name',
                 'l.sto',
@@ -117,17 +103,16 @@ class DeploymentMovementSummaryService
         });
 
         $logsByBranch = $dailyLogs->groupBy(fn ($row) => $this->branchName($row));
-        $branches = $lopTotals
-            ->map(function ($row) use ($allLopsByBranch, $branchToRegion, $date, $lastActivities, $logsByBranch): array {
-                $branch = strtoupper(trim((string) $row->branch));
+        $branches = $allLopsByBranch
+            ->map(function (Collection $branchLops, string $branch) use ($branchToRegion, $date, $lastActivities, $logsByBranch): array {
                 $logs = $logsByBranch->get($branch, collect());
                 $lopDetails = $this->lopDetails($logs);
-                $allLops = $this->lopPositionDetails($allLopsByBranch->get($branch, collect()), $lopDetails);
+                $allLops = $this->lopPositionDetails($branchLops, $lopDetails);
                 $lastActivity = $lastActivities->get($branch);
                 $lastActivityAt = $lastActivity
                     ? CarbonImmutable::parse($lastActivity, config('app.timezone'))
                     : null;
-                $totalLops = (int) $row->total_lops;
+                $totalLops = $branchLops->count();
                 $movedLops = $lopDetails->count();
                 $actors = $logs
                     ->filter(fn ($log) => $log->user_id !== null)
@@ -306,7 +291,6 @@ class DeploymentMovementSummaryService
 
                 return [
                     'lop_id' => $lopId,
-                    'project_id' => $lop->project_id ? (int) $lop->project_id : null,
                     'pid_sap' => $lop->pid_sap ?: '-',
                     'lop_name' => $lop->lop_name ?: '-',
                     'project_name' => $lop->project_name ?: '-',
@@ -315,12 +299,6 @@ class DeploymentMovementSummaryService
                     'status_progress' => $lop->status_progress ?: '-',
                     'status_label' => $lop->status_label ?: $lop->status_progress ?: '-',
                     'movement_status' => 'inactive',
-                    'activity_count' => 0,
-                    'last_activity_time' => null,
-                    'last_activity_title' => null,
-                    'last_actor' => null,
-                    'actors' => [],
-                    'activities' => [],
                 ];
             })
             ->sortBy(fn (array $lop) => sprintf('%d|%s', $lop['movement_status'] === 'active' ? 0 : 1, $lop['lop_name']))

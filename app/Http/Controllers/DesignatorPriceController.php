@@ -184,11 +184,7 @@ class DesignatorPriceController extends Controller
                 }
 
                 foreach ($designators as $designator) {
-                    $existing = \App\Models\DesignatorPackagePrice::where('designator_id', $designator->id_designator)
-                        ->where('package_id', $packageId) // <-- Langsung gunakan variabel dari dropdown
-                        ->first();
-
-                    \App\Models\DesignatorPackagePrice::updateOrCreate(
+                    $price = \App\Models\DesignatorPackagePrice::updateOrCreate(
                         [
                             'designator_id' => $designator->id_designator,
                             'package_id'    => $packageId,
@@ -198,10 +194,10 @@ class DesignatorPriceController extends Controller
                         ]
                     );
 
-                    if ($existing) {
-                        $updated++;
-                    } else {
+                    if ($price->wasRecentlyCreated) {
                         $imported++;
+                    } else {
+                        $updated++;
                     }
                 }
             }

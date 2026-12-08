@@ -11,6 +11,7 @@ use App\Models\DismantlePt2;
 use App\Models\MancorePt2;
 use App\Models\User;
 use App\Services\ProjectActivityService;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\DB;
 
 class AdminPt2Controller extends Controller
@@ -23,12 +24,10 @@ class AdminPt2Controller extends Controller
     public function index(Request $request)
     {
         $query = Pt2Project::with([
-            'lops.boqItems',
-            'lops.assignment.teknisi',
-            'lops.evidences',
-            'lops.surveys',
-            'lops.mancores',
-            'lops.dismantles',
+            'lops.evidences:pt2_lop_id,stage',
+            'lops.surveys:pt2_lop_id',
+            'lops.mancores:pt2_lop_id',
+            'lops.dismantles:pt2_lop_id',
         ]);
 
         if ($request->filled('project_id')) {
@@ -80,6 +79,11 @@ class AdminPt2Controller extends Controller
 
             return [$project->id_pt2_project => $showAllForProject ? $project->lops : $project->lops->take(10)];
         });
+        // Ringkasan PID mencakup semua LOP. Detail BOQ dan teknisi hanya dipakai oleh baris yang dirender.
+        (new EloquentCollection($visibleLopsByProject->flatten(1)->all()))->load([
+            'boqItems:pt2_lop_id,designator,item_name,unit,quantity_plan',
+            'assignment.teknisi',
+        ]);
 
         $branches = Pt2Lop::whereNotNull('branch')->where('branch', '!=', '')->distinct()->orderBy('branch')->pluck('branch');
         $assignableUsers = User::roleCode('teknisi')

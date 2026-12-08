@@ -13,12 +13,7 @@
     $pendingEvidence = $evidences->where('status', 'pending')->count();
     $rejectedEvidence = $evidences->where('status', 'rejected')->count();
 
-    $assignedLog = $logs
-        ->whereIn('activity_type', ['assign_waspang', 'reassign_waspang'])
-        ->sortBy('created_at')
-        ->first();
-
-    $startDate = $assignedLog?->created_at ?? $project->created_at;
+    $startDate = $assignedAt ?? $project->created_at;
     // Memastikan hasil bulat ke bawah
     $durationDays = $startDate ? floor($startDate->diffInDays(now())) : 0;
 
@@ -135,13 +130,9 @@
         } elseif ($stageKey === 'instalasi') {
             $stageTotal = $totalBoqItem;
 
-            $stageApproved = $boqItems->filter(function ($item) use ($evidences) {
-                return $evidences
-                    ->where('stage', 'instalasi')
-                    ->where('boq_item_id', $item->id_boq)
-                    ->where('status', 'approved')
-                    ->count() > 0;
-            })->count();
+            $approvedBoqIds = $evidences->where('stage', 'instalasi')->where('status', 'approved')
+                ->whereNotNull('boq_item_id')->keyBy('boq_item_id');
+            $stageApproved = $boqItems->filter(fn ($item) => $approvedBoqIds->has($item->id_boq))->count();
 
             $percent = $stageTotal > 0
                 ? round(($stageApproved / $stageTotal) * 100)
@@ -239,7 +230,7 @@
                 </h2>
 
                 <p class="text-sm text-gray-500 mt-1">
-                    Record Aktivitas Waspang dan Admin.
+                    Aktivitas Waspang dan Admin, {{ $logs->total() }} entri.
                 </p>
             </div>
 
@@ -381,7 +372,7 @@
                                                     @foreach($photoPaths as $photo)
                                                         <a href="{{ asset('storage/' . $photo) }}" target="_blank"
                                                            class="block aspect-square rounded-2xl overflow-hidden border border-gray-200 bg-gray-100 hover:opacity-90 transition">
-                                                            <img src="{{ asset('storage/' . $photo) }}"
+                                                            <img src="{{ asset('storage/' . $photo) }}" loading="lazy" decoding="async"
                                                                  class="w-full h-full object-cover">
                                                         </a>
                                                     @endforeach
@@ -393,26 +384,13 @@
                                    {{-- TAMPILKAN QUANTITY ACTUAL YANG DI-INPUT WASPANG (KPI KABEL / TIANG) --}}
                                     @if(($log->activity_type === 'update_quantity_actual' || $log->activity_type === 'upload_evidence') && isset($meta['quantity_actual']))
                                         @php
-                                            $satuan = 'unit'; // Default fallback awal
                                             $boqItemId = $meta['boq_item_id'] ?? null;
 
-                                            if ($boqItemId) {
-                                                // Tarik langsung kategori asli dari database berdasarkan boq_item_id untuk menjamin keakuratan 100%
-                                                $dbDesignator = DB::table('boq_items')
-                                                    ->join('designators', 'designators.id_designator', '=', 'boq_items.designator_id')
-                                                    ->where('boq_items.id_boq', $boqItemId)
-                                                    ->select('designators.progress_category')
-                                                    ->first();
-
-                                                if ($dbDesignator) {
-                                                    $categoryName = trim(strtoupper($dbDesignator->progress_category));
-                                                    if ($categoryName === 'TIANG') {
-                                                        $satuan = 'pcs';
-                                                    } elseif ($categoryName === 'KABEL') {
-                                                        $satuan = 'meter';
-                                                    }
-                                                }
-                                            }
+                                            $satuan = match (strtoupper(trim((string) $boqProgressCategories->get($boqItemId)))) {
+                                                'TIANG' => 'pcs',
+                                                'KABEL' => 'meter',
+                                                default => 'unit',
+                                            };
                                             
                                             // JIKA TETAP TIDAK KETEMU (Log manual / tanpa boq_item_id): Gunakan String Matching dari deskripsi log
                                             if ($satuan === 'unit') {
@@ -465,6 +443,8 @@
                 </div>
 
             @endforelse
+
+            {{ $logs->links() }}
 
         </div>
 
@@ -533,7 +513,7 @@
 
                         @php
                             $done = $stageProgress[$stageKey] ?? false;
-                            $hasLog = $logs->where('stage', $stageKey)->count() > 0;
+                            $hasLog = $loggedStages->has($stageKey);
                         @endphp
 
                         <div class="flex items-center gap-3">
