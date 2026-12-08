@@ -29,3 +29,10 @@ venv/
 .venv/
 __pycache__/
 *.py[cod]
+
+# File kerja lokal
+/Claude outputs/
+/codex-skills/
+/.agents/
+/.codex/
+*.md

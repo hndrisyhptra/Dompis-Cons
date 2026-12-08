@@ -1,4 +1,0 @@
-interface:
-  display_name: "Dompis Cons"
-  short_description: "Audit dan pengembangan aman Dompis Cons"
-  default_prompt: "Gunakan $dompis-cons untuk menganalisis dan melanjutkan pengembangan Dompis Cons dengan aman."
